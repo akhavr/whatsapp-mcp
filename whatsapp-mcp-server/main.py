@@ -1,4 +1,5 @@
 from typing import List, Dict, Any, Optional
+import os
 from mcp.server.fastmcp import FastMCP
 from whatsapp import (
     search_contacts as whatsapp_search_contacts,
@@ -16,7 +17,7 @@ from whatsapp import (
 )
 
 # Initialize FastMCP server
-mcp = FastMCP("whatsapp")
+mcp = FastMCP("whatsapp", host=os.environ.get("FASTMCP_HOST", "127.0.0.1"), port=int(os.environ.get("FASTMCP_PORT", "8000")))
 
 @mcp.tool()
 def search_contacts(query: str) -> List[Dict[str, Any]]:
@@ -246,6 +247,31 @@ def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
             "message": "Failed to download media"
         }
 
+def _bearer_middleware(token: str):
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.responses import PlainTextResponse
+
+    class Bearer(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            if request.headers.get("authorization", "") != f"Bearer {token}":
+                return PlainTextResponse("unauthorized", status_code=401)
+            return await call_next(request)
+
+    return Bearer
+
+
 if __name__ == "__main__":
-    # Initialize and run the server
-    mcp.run(transport='stdio')
+    transport = os.environ.get("MCP_TRANSPORT", "stdio")
+    if transport == "sse":
+        import uvicorn
+        app = mcp.sse_app()
+        token = os.environ.get("MCP_BEARER_TOKEN", "").strip()
+        if token:
+            app.add_middleware(_bearer_middleware(token))
+        uvicorn.run(
+            app,
+            host=os.environ.get("FASTMCP_HOST", "127.0.0.1"),
+            port=int(os.environ.get("FASTMCP_PORT", "8000")),
+        )
+    else:
+        mcp.run(transport=transport)
