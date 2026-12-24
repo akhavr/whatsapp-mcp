@@ -224,28 +224,13 @@ def send_audio_message(recipient: str, media_path: str) -> Dict[str, Any]:
 
 @mcp.tool()
 def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
-    """Download media from a WhatsApp message and get the local file path.
-    
-    Args:
-        message_id: The ID of the message containing the media
-        chat_jid: The JID of the chat containing the message
-    
-    Returns:
-        A dictionary containing success status, a status message, and the file path if successful
+    """Download media from a WhatsApp message.
+
+    Returns the bridge's full response: success flag, message, and on success
+    the local file_path plus sha256, size (bytes), and mime. On failure an
+    error_code is included (cdn_403, cdn_gone, decrypt_fail, incomplete_metadata, ...).
     """
-    file_path = whatsapp_download_media(message_id, chat_jid)
-    
-    if file_path:
-        return {
-            "success": True,
-            "message": "Media downloaded successfully",
-            "file_path": file_path
-        }
-    else:
-        return {
-            "success": False,
-            "message": "Failed to download media"
-        }
+    return whatsapp_download_media(message_id, chat_jid)
 
 def _bearer_middleware(token: str):
     from starlette.middleware.base import BaseHTTPMiddleware

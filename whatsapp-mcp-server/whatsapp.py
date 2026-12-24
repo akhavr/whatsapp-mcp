@@ -1,7 +1,7 @@
 import sqlite3
 from datetime import datetime
 from dataclasses import dataclass
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, Dict, Any
 import os.path
 import requests
 import json
@@ -724,44 +724,26 @@ def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
     except Exception as e:
         return False, f"Unexpected error: {str(e)}"
 
-def download_media(message_id: str, chat_jid: str) -> Optional[str]:
-    """Download media from a message and return the local file path.
-    
-    Args:
-        message_id: The ID of the message containing the media
-        chat_jid: The JID of the chat containing the message
-    
-    Returns:
-        The local file path if download was successful, None otherwise
+def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
+    """Download media from a message. Returns full bridge response as dict.
+
+    Shape:
+        {"success": bool, "message": str, "error_code"?: str,
+         "file_path"?: str, "filename"?: str,
+         "sha256"?: str, "size"?: int, "mime"?: str}
     """
+    url = f"{WHATSAPP_API_BASE_URL}/download"
+    payload = {"message_id": message_id, "chat_jid": chat_jid}
     try:
-        url = f"{WHATSAPP_API_BASE_URL}/download"
-        payload = {
-            "message_id": message_id,
-            "chat_jid": chat_jid
-        }
-        
         response = requests.post(url, json=payload)
-        
-        if response.status_code == 200:
-            result = response.json()
-            if result.get("success", False):
-                path = result.get("path")
-                print(f"Media downloaded successfully: {path}")
-                return path
-            else:
-                print(f"Download failed: {result.get('message', 'Unknown error')}")
-                return None
-        else:
-            print(f"Error: HTTP {response.status_code} - {response.text}")
-            return None
-            
     except requests.RequestException as e:
-        print(f"Request error: {str(e)}")
-        return None
+        return {"success": False, "message": f"Request error: {e}", "error_code": "transport"}
+    try:
+        result = response.json()
     except json.JSONDecodeError:
-        print(f"Error parsing response: {response.text}")
-        return None
-    except Exception as e:
-        print(f"Unexpected error: {str(e)}")
-        return None
+        return {"success": False, "message": f"Bad bridge response: {response.text[:200]}",
+                "error_code": "bad_response"}
+    # Bridge uses "path"; MCP tool expects "file_path".
+    if "path" in result and "file_path" not in result:
+        result["file_path"] = result.pop("path")
+    return result

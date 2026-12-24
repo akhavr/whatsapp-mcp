@@ -3,8 +3,11 @@ package main
 import (
 	neturl "net/url"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
+	gomime "mime"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -479,10 +482,14 @@ type DownloadMediaRequest struct {
 
 // DownloadMediaResponse represents the response for the download media API
 type DownloadMediaResponse struct {
-	Success  bool   `json:"success"`
-	Message  string `json:"message"`
-	Filename string `json:"filename,omitempty"`
-	Path     string `json:"path,omitempty"`
+	Success   bool   `json:"success"`
+	Message   string `json:"message"`
+	ErrorCode string `json:"error_code,omitempty"`
+	Filename  string `json:"filename,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Sha256    string `json:"sha256,omitempty"`
+	Size      uint64 `json:"size,omitempty"`
+	Mime      string `json:"mime,omitempty"`
 }
 
 // Store additional media info in the database
@@ -555,12 +562,11 @@ func (d *MediaDownloader) GetMediaType() whatsmeow.MediaType {
 }
 
 // Function to download media from a message
-func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string) (bool, string, string, string, error) {
+func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string) (success bool, mediaType, filename, absPath, sha256hex, mimeType, errCode string, size uint64, err error) {
 	// Query the database for the message
-	var mediaType, filename, url string
+	var url string
 	var mediaKey, fileSHA256, fileEncSHA256 []byte
 	var fileLength uint64
-	var err error
 
 	// First, check if we already have this file
 	chatDir := fmt.Sprintf("store/%s", strings.ReplaceAll(chatJID, ":", "_"))
@@ -577,38 +583,55 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 		).Scan(&mediaType, &filename)
 
 		if err != nil {
-			return false, "", "", "", fmt.Errorf("failed to find message: %v", err)
+			return false, "", "", "", "", "", "db_lookup", 0, fmt.Errorf("failed to find message: %v", err)
 		}
 	}
 
 	// Check if this is a media message
 	if mediaType == "" {
-		return false, "", "", "", fmt.Errorf("not a media message")
+		return false, "", "", "", "", "", "not_media", 0, fmt.Errorf("not a media message")
 	}
 
 	// Create directory for the chat if it doesn't exist
 	if err := os.MkdirAll(chatDir, 0755); err != nil {
-		return false, "", "", "", fmt.Errorf("failed to create chat directory: %v", err)
+		return false, "", "", "", "", "", "fs_mkdir", 0, fmt.Errorf("failed to create chat directory: %v", err)
 	}
 
-	// Generate a local path for the file
-	localPath = fmt.Sprintf("%s/%s", chatDir, filename)
+	// Deterministic file name: <message_id>.<ext>.
+	// Extension is taken from the stored filename, or from the media type.
+	ext := filepath.Ext(filename)
+	if ext == "" {
+		switch mediaType {
+		case "image":
+			ext = ".jpg"
+		case "video":
+			ext = ".mp4"
+		case "audio":
+			ext = ".ogg"
+		}
+	}
+	localPath = fmt.Sprintf("%s/%s%s", chatDir, messageID, ext)
 
 	// Get absolute path
-	absPath, err := filepath.Abs(localPath)
+	absPath, err = filepath.Abs(localPath)
 	if err != nil {
-		return false, "", "", "", fmt.Errorf("failed to get absolute path: %v", err)
+		return false, "", "", "", "", "", "fs_abspath", 0, fmt.Errorf("failed to get absolute path: %v", err)
 	}
 
 	// Check if file already exists
-	if _, err := os.Stat(localPath); err == nil {
-		// File exists, return it
-		return true, mediaType, filename, absPath, nil
+	if st, statErr := os.Stat(localPath); statErr == nil {
+		if data, rerr := os.ReadFile(localPath); rerr == nil {
+			sum := sha256.Sum256(data)
+			sha256hex = hex.EncodeToString(sum[:])
+		}
+		size = uint64(st.Size())
+		mimeType = resolveMime(mediaType, ext)
+		return true, mediaType, filename, absPath, sha256hex, mimeType, "", size, nil
 	}
 
 	// If we don't have all the media info we need, we can't download
 	if url == "" || len(mediaKey) == 0 || len(fileSHA256) == 0 || len(fileEncSHA256) == 0 || fileLength == 0 {
-		return false, "", "", "", fmt.Errorf("incomplete media information for download")
+		return false, "", "", "", "", "", "incomplete_metadata", 0, fmt.Errorf("incomplete media information for download")
 	}
 
 	fmt.Printf("Attempting to download media for message %s in chat %s...\n", messageID, chatJID)
@@ -628,7 +651,7 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	case "document":
 		waMediaType = whatsmeow.MediaDocument
 	default:
-		return false, "", "", "", fmt.Errorf("unsupported media type: %s", mediaType)
+		return false, "", "", "", "", "", "unsupported_type", 0, fmt.Errorf("unsupported media type: %s", mediaType)
 	}
 
 	downloader := &MediaDownloader{
@@ -642,18 +665,62 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	}
 
 	// Download the media using whatsmeow client
-	mediaData, err := client.Download(context.Background(), downloader)
-	if err != nil {
-		return false, "", "", "", fmt.Errorf("failed to download media: %v", err)
+	mediaData, derr := client.Download(context.Background(), downloader)
+	if derr != nil {
+		return false, "", "", "", "", "", classifyDownloadErr(derr), 0, fmt.Errorf("failed to download media: %v", derr)
 	}
+	sum := sha256.Sum256(mediaData)
+	sha256hex = hex.EncodeToString(sum[:])
+	size = uint64(len(mediaData))
+	mimeType = resolveMime(mediaType, ext)
 
 	// Save the downloaded media to file
 	if err := os.WriteFile(localPath, mediaData, 0644); err != nil {
-		return false, "", "", "", fmt.Errorf("failed to save media file: %v", err)
+		return false, "", "", "", "", "", "fs_write", 0, fmt.Errorf("failed to save media file: %v", err)
 	}
 
 	fmt.Printf("Successfully downloaded %s media to %s (%d bytes)\n", mediaType, absPath, len(mediaData))
-	return true, mediaType, filename, absPath, nil
+	return true, mediaType, filename, absPath, sha256hex, mimeType, "", size, nil
+}
+
+
+// classifyDownloadErr converts a whatsmeow Download() error into a short
+// stable code so MCP clients can act on it without regex-matching the message.
+func classifyDownloadErr(err error) string {
+	s := err.Error()
+	switch {
+	case strings.Contains(s, "status code 403"):
+		return "cdn_403"
+	case strings.Contains(s, "status code 404") || strings.Contains(s, "status code 410"):
+		return "cdn_gone"
+	case strings.Contains(s, "status code"):
+		return "cdn_other"
+	case strings.Contains(s, "hmac") || strings.Contains(s, "HMAC"):
+		return "decrypt_fail"
+	case strings.Contains(s, "length mismatch") || strings.Contains(s, "file length"):
+		return "length_mismatch"
+	default:
+		return "unknown"
+	}
+}
+
+// resolveMime returns a best-effort MIME type for the given media.
+func resolveMime(mediaType, ext string) string {
+	switch mediaType {
+	case "image":
+		return "image/jpeg"
+	case "video":
+		return "video/mp4"
+	case "audio":
+		return "audio/ogg"
+	case "document":
+		if m := gomime.TypeByExtension(ext); m != "" {
+			return m
+		}
+		return "application/octet-stream"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // Extract direct path from a WhatsApp media URL
@@ -740,7 +807,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 		}
 
 		// Download the media
-		success, mediaType, filename, path, err := downloadMedia(client, messageStore, req.MessageID, req.ChatJID)
+		success, mediaType, filename, path, sha, mime, errCode, size, err := downloadMedia(client, messageStore, req.MessageID, req.ChatJID)
 
 		// Set response headers
 		w.Header().Set("Content-Type", "application/json")
@@ -754,8 +821,9 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(DownloadMediaResponse{
-				Success: false,
-				Message: fmt.Sprintf("Failed to download media: %s", errMsg),
+				Success:   false,
+				Message:   fmt.Sprintf("Failed to download media: %s", errMsg),
+				ErrorCode: errCode,
 			})
 			return
 		}
@@ -766,6 +834,9 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 			Message:  fmt.Sprintf("Successfully downloaded %s media", mediaType),
 			Filename: filename,
 			Path:     path,
+			Sha256:   sha,
+			Size:     size,
+			Mime:     mime,
 		})
 	})
 
