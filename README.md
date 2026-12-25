@@ -159,6 +159,38 @@ You can send various media types to your WhatsApp contacts:
 
 By default, just the metadata of the media is stored in the local database. The message will indicate that media was sent. To access this media you need to use the download_media tool which takes the `message_id` and `chat_jid` (which are shown when printing messages containing the meda), this downloads the media and then returns the file path which can be then opened or passed to another tool.
 
+#### Remote media access (fork additions)
+
+`download_media` returns a path on the **bridge host**, which remote MCP
+clients cannot read directly. The fork adds two ways to pull the bytes:
+
+1. **`read_media(message_id, chat_jid)`** — same as `download_media`, but
+   returns the file inline as `content_base64`. The server base64-encodes
+   with `base64.b64encode(data).decode("ascii")` — a single continuous
+   ASCII string with no line wrapping. When decoding on the client, do
+   not edit the string; feed it straight into your base64 decoder. Files
+   above `WA_INLINE_MAX_BYTES` (default 10 MiB) come back as
+   `truncated: true` with metadata only.
+
+2. **`GET /media/{chat_jid}/{filename}`** — HTTP endpoint on the Starlette
+   app that FastMCP serves in SSE mode. Uses Starlette's `FileResponse`
+   so HTTP `Range` works — large files (video) stream and resume cleanly.
+
+   **This endpoint is bearer-authenticated by the same middleware that
+   gates `/sse`.** The `Authorization: Bearer $MCP_BEARER_TOKEN` header
+   is mandatory; a request without it returns `401 unauthorized`. Use
+   the same token value that your MCP client uses for the SSE handshake:
+
+   ```bash
+   curl -H "Authorization: Bearer $MCP_BEARER_TOKEN" \
+        "$MCP_PUBLIC_URL/media/120363.../abc.pdf" -o abc.pdf
+   ```
+
+   `download_media` and `read_media` include a ready-to-fetch `media_url`
+   field in their responses whenever `MCP_PUBLIC_URL` is set on the
+   server (the shipped Dockerfile sets it to `http://10.243.231.20:8901`,
+   the ZT-only address).
+
 ## Technical Details
 
 1. Claude sends requests to the Python MCP server
