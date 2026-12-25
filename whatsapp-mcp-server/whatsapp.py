@@ -14,6 +14,19 @@ INLINE_MAX_BYTES = int(os.environ.get("WA_INLINE_MAX_BYTES", str(10 * 1024 * 102
 STORE_ROOT = os.environ.get("WA_STORE_ROOT", "/data/store")
 PUBLIC_URL = os.environ.get("MCP_PUBLIC_URL", "").rstrip("/")
 
+def _parse_mentions(raw):
+    """Parse the mentions column (JSON array of JIDs) into a list or None."""
+    if not raw:
+        return None
+    try:
+        v = json.loads(raw)
+        if isinstance(v, list):
+            return v
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
 @dataclass
 class Message:
     timestamp: datetime
@@ -24,6 +37,10 @@ class Message:
     id: str
     chat_name: Optional[str] = None
     media_type: Optional[str] = None
+    quoted_message_id: Optional[str] = None
+    quoted_sender: Optional[str] = None
+    quoted_content: Optional[str] = None
+    mentions: Optional[List[str]] = None
 
 @dataclass
 class Chat:
@@ -143,7 +160,7 @@ def list_messages(
         cursor = conn.cursor()
         
         # Build base query
-        query_parts = ["SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type FROM messages"]
+        query_parts = ["SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type, messages.quoted_message_id, messages.quoted_sender, messages.quoted_content, messages.mentions FROM messages"]
         query_parts.append("JOIN chats ON messages.chat_jid = chats.jid")
         where_clauses = []
         params = []
@@ -201,7 +218,11 @@ def list_messages(
                 is_from_me=msg[4],
                 chat_jid=msg[5],
                 id=msg[6],
-                media_type=msg[7]
+                media_type=msg[7],
+                quoted_message_id=msg[8] if len(msg) > 8 else None,
+                quoted_sender=msg[9] if len(msg) > 9 else None,
+                quoted_content=msg[10] if len(msg) > 10 else None,
+                mentions=_parse_mentions(msg[11]) if len(msg) > 11 else None,
             )
             result.append(message)
             
@@ -239,7 +260,7 @@ def get_message_context(
         
         # Get the target message first
         cursor.execute("""
-            SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.chat_jid, messages.media_type
+            SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.chat_jid, messages.media_type, messages.quoted_message_id, messages.quoted_sender, messages.quoted_content, messages.mentions
             FROM messages
             JOIN chats ON messages.chat_jid = chats.jid
             WHERE messages.id = ?
@@ -257,12 +278,16 @@ def get_message_context(
             is_from_me=msg_data[4],
             chat_jid=msg_data[5],
             id=msg_data[6],
-            media_type=msg_data[8]
+            media_type=msg_data[8],
+            quoted_message_id=msg_data[9] if len(msg_data) > 9 else None,
+            quoted_sender=msg_data[10] if len(msg_data) > 10 else None,
+            quoted_content=msg_data[11] if len(msg_data) > 11 else None,
+            mentions=_parse_mentions(msg_data[12]) if len(msg_data) > 12 else None,
         )
         
         # Get messages before
         cursor.execute("""
-            SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type
+            SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type, messages.quoted_message_id, messages.quoted_sender, messages.quoted_content, messages.mentions
             FROM messages
             JOIN chats ON messages.chat_jid = chats.jid
             WHERE messages.chat_jid = ? AND messages.timestamp < ?
@@ -280,12 +305,16 @@ def get_message_context(
                 is_from_me=msg[4],
                 chat_jid=msg[5],
                 id=msg[6],
-                media_type=msg[7]
+                media_type=msg[7],
+                quoted_message_id=msg[8] if len(msg) > 8 else None,
+                quoted_sender=msg[9] if len(msg) > 9 else None,
+                quoted_content=msg[10] if len(msg) > 10 else None,
+                mentions=_parse_mentions(msg[11]) if len(msg) > 11 else None,
             ))
         
         # Get messages after
         cursor.execute("""
-            SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type
+            SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type, messages.quoted_message_id, messages.quoted_sender, messages.quoted_content, messages.mentions
             FROM messages
             JOIN chats ON messages.chat_jid = chats.jid
             WHERE messages.chat_jid = ? AND messages.timestamp > ?
@@ -303,7 +332,11 @@ def get_message_context(
                 is_from_me=msg[4],
                 chat_jid=msg[5],
                 id=msg[6],
-                media_type=msg[7]
+                media_type=msg[7],
+                quoted_message_id=msg[8] if len(msg) > 8 else None,
+                quoted_sender=msg[9] if len(msg) > 9 else None,
+                quoted_content=msg[10] if len(msg) > 10 else None,
+                mentions=_parse_mentions(msg[11]) if len(msg) > 11 else None,
             ))
         
         return MessageContext(

@@ -155,6 +155,35 @@ regularly exceeds that. A streaming endpoint with Range is the
 right primitive for large media and lets clients do partial
 downloads, resume, and simple `<video src=...>` embedding.
 
+## `bridge + server: reply quote + mentions metadata`
+
+Preserves the `ContextInfo` whatsmeow already decodes but the bridge
+used to drop. On every incoming and history-synced message the
+bridge now stores four extra columns on `messages`:
+
+- `quoted_message_id` — StanzaID of the message this one replied to
+- `quoted_sender` — JID of the quoted message's sender (Participant)
+- `quoted_content` — text preview of the quoted body (first
+  Conversation / ExtendedTextMessage.Text)
+- `mentions` — JSON array of mentioned JIDs
+
+The migration is idempotent: `ALTER TABLE … ADD COLUMN` runs on
+every start; existing DBs pick up NULLs for old rows and fresh
+values from the next received message onward.
+
+`getContextInfo()` tries the ContextInfo slot on every common
+message type (text, image, video, audio, document, sticker), so a
+reply carrying media sets the quote fields too, not only text replies.
+
+Python side: `Message` dataclass now carries `quoted_message_id`,
+`quoted_sender`, `quoted_content`, `mentions`. `list_messages` and
+`get_message_context` both select and return them, so MCP clients
+finally see which post "Approved" was threaded under.
+
+**Motivation**. `Me: Approved` without a quote is unactionable for a
+bot operator. The data was always on the wire — we just weren't
+persisting it.
+
 ## Known follow-ups (not yet patched)
 
 - Refactor `classifyDownloadErr` to use `errors.Is` once whatsmeow
@@ -162,5 +191,5 @@ downloads, resume, and simple `<video src=...>` embedding.
 - Audit logging of `Denied(path)` on the circus-mcp side — unrelated
   but same observability theme (see this fork's parent repo
   `devopsautomator/hosts/yoga14.md`).
-- Open equivalents of patches 3, 4, 5 and 6 upstream once we observe
-  that lharries/whatsapp-mcp accepts PRs.
+- Open equivalents of patches 3-7 upstream once we observe that
+  lharries/whatsapp-mcp accepts PRs.

@@ -85,10 +85,23 @@ func NewMessageStore() (*MessageStore, error) {
 			file_sha256 BLOB,
 			file_enc_sha256 BLOB,
 			file_length INTEGER,
+			quoted_message_id TEXT,
+			quoted_sender TEXT,
+			quoted_content TEXT,
+			mentions TEXT,
 			PRIMARY KEY (id, chat_jid),
 			FOREIGN KEY (chat_jid) REFERENCES chats(jid)
 		);
 	`)
+	// Idempotent migration for DBs created before patch 07: add the four
+	// context columns if they do not exist. ADD COLUMN errors with
+	// "duplicate column name" when a column is already present; ignore that.
+	for _, col := range []string{"quoted_message_id", "quoted_sender", "quoted_content", "mentions"} {
+		if _, aerr := db.Exec("ALTER TABLE messages ADD COLUMN " + col + " TEXT"); aerr != nil {
+			// ok: sqlite reports "duplicate column name: X" when already added
+		}
+	}
+	_ = ("suppress unused placeholder, sqlite3 migration errors are tolerated by design")
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to create tables: %v", err)
@@ -113,7 +126,8 @@ func (store *MessageStore) StoreChat(jid, name string, lastMessageTime time.Time
 
 // Store a message in the database
 func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, timestamp time.Time, isFromMe bool,
-	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) error {
+	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64,
+	quotedMessageID, quotedSender, quotedContent, mentionsJSON string) error {
 	// Only store if there's actual content or media
 	if content == "" && mediaType == "" {
 		return nil
@@ -121,9 +135,10 @@ func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, tim
 
 	_, err := store.db.Exec(
 		`INSERT OR REPLACE INTO messages 
-		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length) 
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, quoted_message_id, quoted_sender, quoted_content, mentions) 
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength,
+		quotedMessageID, quotedSender, quotedContent, mentionsJSON,
 	)
 	return err
 }
@@ -192,6 +207,68 @@ func extractTextContent(msg *waProto.Message) string {
 	// For now, we're ignoring non-text messages
 	return ""
 }
+
+// getContextInfo returns the ContextInfo attached to the first message type
+// that carries one (extended text, image, video, audio, document, sticker).
+// Returns nil if there is none.
+func getContextInfo(msg *waProto.Message) *waProto.ContextInfo {
+	if msg == nil {
+		return nil
+	}
+	if ext := msg.GetExtendedTextMessage(); ext != nil {
+		if ci := ext.GetContextInfo(); ci != nil {
+			return ci
+		}
+	}
+	if img := msg.GetImageMessage(); img != nil {
+		if ci := img.GetContextInfo(); ci != nil {
+			return ci
+		}
+	}
+	if vid := msg.GetVideoMessage(); vid != nil {
+		if ci := vid.GetContextInfo(); ci != nil {
+			return ci
+		}
+	}
+	if aud := msg.GetAudioMessage(); aud != nil {
+		if ci := aud.GetContextInfo(); ci != nil {
+			return ci
+		}
+	}
+	if doc := msg.GetDocumentMessage(); doc != nil {
+		if ci := doc.GetContextInfo(); ci != nil {
+			return ci
+		}
+	}
+	if stk := msg.GetStickerMessage(); stk != nil {
+		if ci := stk.GetContextInfo(); ci != nil {
+			return ci
+		}
+	}
+	return nil
+}
+
+// extractContext returns the quoted-message id/sender/content and the list
+// of mentioned JIDs for the given message. All values are empty / nil when
+// the message is not a reply and has no mentions.
+func extractContext(msg *waProto.Message) (quotedID, quotedSender, quotedContent, mentionsJSON string) {
+	ci := getContextInfo(msg)
+	if ci == nil {
+		return "", "", "", ""
+	}
+	quotedID = ci.GetStanzaID()
+	quotedSender = ci.GetParticipant()
+	if q := ci.GetQuotedMessage(); q != nil {
+		quotedContent = extractTextContent(q)
+	}
+	if ms := ci.GetMentionedJID(); len(ms) > 0 {
+		if b, err := json.Marshal(ms); err == nil {
+			mentionsJSON = string(b)
+		}
+	}
+	return
+}
+
 
 // SendMessageResponse represents the response for the send message API
 type SendMessageResponse struct {
@@ -433,6 +510,9 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	// Extract media info
 	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg.Message)
 
+	// Extract reply / mention context
+	quotedID, quotedSender, quotedContent, mentionsJSON := extractContext(msg.Message)
+
 	// Skip if there's no content and no media
 	if content == "" && mediaType == "" {
 		return
@@ -453,6 +533,10 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		fileSHA256,
 		fileEncSHA256,
 		fileLength,
+		quotedID,
+		quotedSender,
+		quotedContent,
+		mentionsJSON,
 	)
 
 	if err != nil {
@@ -1178,6 +1262,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					continue
 				}
 
+				quotedID, quotedSender, quotedContent, mentionsJSON := extractContext(msg.Message.Message)
 				err = messageStore.StoreMessage(
 					msgID,
 					chatJID,
@@ -1192,6 +1277,10 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					fileSHA256,
 					fileEncSHA256,
 					fileLength,
+					quotedID,
+					quotedSender,
+					quotedContent,
+					mentionsJSON,
 				)
 				if err != nil {
 					logger.Warnf("Failed to store history message: %v", err)
