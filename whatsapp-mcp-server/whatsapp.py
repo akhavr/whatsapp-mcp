@@ -11,6 +11,8 @@ import audio
 MESSAGES_DB_PATH = os.environ.get("WHATSAPP_DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "whatsapp-bridge", "store", "messages.db"))
 WHATSAPP_API_BASE_URL = os.environ.get("WHATSAPP_BRIDGE_URL", "http://localhost:8080/api")
 INLINE_MAX_BYTES = int(os.environ.get("WA_INLINE_MAX_BYTES", str(10 * 1024 * 1024)))
+STORE_ROOT = os.environ.get("WA_STORE_ROOT", "/data/store")
+PUBLIC_URL = os.environ.get("MCP_PUBLIC_URL", "").rstrip("/")
 
 @dataclass
 class Message:
@@ -748,7 +750,16 @@ def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
     # Bridge uses "path"; MCP tool expects "file_path".
     if "path" in result and "file_path" not in result:
         result["file_path"] = result.pop("path")
+    _add_media_url(result, chat_jid)
     return result
+
+def _add_media_url(result: Dict[str, Any], chat_jid: str) -> None:
+    if not PUBLIC_URL or not result.get("success"):
+        return
+    filename = result.get("filename")
+    if not filename:
+        return
+    result["media_url"] = f"{PUBLIC_URL}/media/{chat_jid}/{filename}"
 
 def read_media(message_id: str, chat_jid: str,
                max_bytes: Optional[int] = None) -> Dict[str, Any]:

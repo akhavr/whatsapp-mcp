@@ -258,6 +258,34 @@ def _bearer_middleware(token: str):
 
     return Bearer
 
+def _add_media_route(app):
+    """Attach GET /media/{chat_jid}/{filename} to the Starlette app."""
+    import os as _os
+    from pathlib import Path
+    from starlette.routing import Route
+    from starlette.responses import FileResponse, PlainTextResponse
+
+    store_root = Path(_os.environ.get("WA_STORE_ROOT", "/data/store")).resolve()
+
+    async def serve_media(request):
+        chat = request.path_params["chat_jid"]
+        name = request.path_params["filename"]
+        try:
+            candidate = (store_root / chat / name).resolve()
+        except (ValueError, OSError):
+            return PlainTextResponse("bad path", status_code=400)
+        try:
+            candidate.relative_to(store_root)
+        except ValueError:
+            return PlainTextResponse("forbidden", status_code=403)
+        if not candidate.is_file():
+            return PlainTextResponse("not found", status_code=404)
+        return FileResponse(str(candidate), filename=name)
+
+    app.router.routes.append(
+        Route("/media/{chat_jid}/{filename}", serve_media, methods=["GET", "HEAD"])
+    )
+
 
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
@@ -267,6 +295,7 @@ if __name__ == "__main__":
         token = os.environ.get("MCP_BEARER_TOKEN", "").strip()
         if token:
             app.add_middleware(_bearer_middleware(token))
+        _add_media_route(app)
         uvicorn.run(
             app,
             host=os.environ.get("FASTMCP_HOST", "127.0.0.1"),

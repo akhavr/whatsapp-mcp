@@ -124,15 +124,43 @@ for images, voice, documents up to ~10 MiB; larger files
 (video is the common case) will get a streaming HTTP endpoint in a
 later patch.
 
+## `media streaming endpoint on mcp-server`
+
+New HTTP route `GET /media/{chat_jid}/{filename}` on the Starlette
+app that FastMCP builds in SSE mode. Streams files from
+`WA_STORE_ROOT` (default `/data/store`, the bridge's media volume)
+using Starlette's `FileResponse`, which handles HTTP `Range`
+natively — videos stream and resume cleanly.
+
+Access control:
+- The existing bearer middleware protects the route — no bypass.
+- The handler joins `chat_jid/filename` under `WA_STORE_ROOT`,
+  resolves symlinks, and rejects anything whose resolved path does
+  not sit under the root (path-traversal guard).
+- Starlette's router already rejects multi-segment path parameters,
+  so a URL-encoded `..%2F` cannot smuggle extra segments past the
+  template.
+
+New env:
+- `MCP_PUBLIC_URL` — when set, `download_media` and `read_media`
+  include `media_url: {MCP_PUBLIC_URL}/media/{chat_jid}/{filename}`
+  in their responses. Clients can hit that URL directly. In the
+  shipped Dockerfile it defaults to `http://10.243.231.20:8901`
+  (the ZT-only MCP server address).
+- `WA_STORE_ROOT` — override the media volume root (default
+  `/data/store`).
+
+**Motivation**. `read_media` caps inline content at 10 MiB; video
+regularly exceeds that. A streaming endpoint with Range is the
+right primitive for large media and lets clients do partial
+downloads, resume, and simple `<video src=...>` embedding.
+
 ## Known follow-ups (not yet patched)
 
-- Streaming HTTP media endpoint on the bridge, scoped to media
-  larger than `WA_INLINE_MAX_BYTES` — unblocks regularly fetching
-  video over SSE.
 - Refactor `classifyDownloadErr` to use `errors.Is` once whatsmeow
   exports typed errors.
 - Audit logging of `Denied(path)` on the circus-mcp side — unrelated
   but same observability theme (see this fork's parent repo
   `devopsautomator/hosts/yoga14.md`).
-- Open equivalents of patches 3, 4 and 5 upstream once we observe
+- Open equivalents of patches 3, 4, 5 and 6 upstream once we observe
   that lharries/whatsapp-mcp accepts PRs.
