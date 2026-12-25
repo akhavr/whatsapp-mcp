@@ -105,12 +105,34 @@ type without re-stat-ing the file.
 **Motivation**. Three separate tickets we want closed; same function
 touched by all three; splitting would've meant three fragile rebases.
 
+## `read_media: inline base64 for remote MCP clients`
+
+New MCP tool `read_media(message_id, chat_jid)` on the Python server.
+It calls `download_media` internally to make sure the file is on disk,
+then reads the file and returns its bytes inline as base64.
+
+Fields on success: `content_base64`, `size`, `sha256`, `mime`,
+`filename`, `file_path`. On files above the cap (default 10 MiB,
+override via `WA_INLINE_MAX_BYTES`), `truncated: true` and
+`error_code: "too_large_for_inline"` instead of `content_base64`;
+all metadata is still returned.
+
+**Motivation**. `download_media` returns a path on the bridge host.
+Remote MCP clients connecting over SSE can't read that path — the
+file is on the other side of the network. Base64 inline is enough
+for images, voice, documents up to ~10 MiB; larger files
+(video is the common case) will get a streaming HTTP endpoint in a
+later patch.
+
 ## Known follow-ups (not yet patched)
 
+- Streaming HTTP media endpoint on the bridge, scoped to media
+  larger than `WA_INLINE_MAX_BYTES` — unblocks regularly fetching
+  video over SSE.
 - Refactor `classifyDownloadErr` to use `errors.Is` once whatsmeow
   exports typed errors.
 - Audit logging of `Denied(path)` on the circus-mcp side — unrelated
   but same observability theme (see this fork's parent repo
   `devopsautomator/hosts/yoga14.md`).
-- Open equivalents of patches 3 and 4 upstream once we observe
+- Open equivalents of patches 3, 4 and 5 upstream once we observe
   that lharries/whatsapp-mcp accepts PRs.

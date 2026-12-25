@@ -14,6 +14,7 @@ from whatsapp import (
     send_file as whatsapp_send_file,
     send_audio_message as whatsapp_audio_voice_message,
     download_media as whatsapp_download_media
+    , read_media as whatsapp_read_media
 )
 
 # Initialize FastMCP server
@@ -231,6 +232,19 @@ def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
     error_code is included (cdn_403, cdn_gone, decrypt_fail, incomplete_metadata, ...).
     """
     return whatsapp_download_media(message_id, chat_jid)
+
+@mcp.tool()
+def read_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
+    """Download WhatsApp media and return its bytes inline as base64.
+
+    Use this when the caller is on a different machine than the bridge
+    and cannot read the file_path returned by download_media directly.
+    Files larger than WA_INLINE_MAX_BYTES (default 10 MiB) come back
+    with truncated=true and metadata only — fetch those via the
+    (future) HTTP endpoint instead. Response fields: content_base64,
+    size, sha256, mime, filename, file_path, truncated, error_code.
+    """
+    return whatsapp_read_media(message_id, chat_jid)
 
 def _bearer_middleware(token: str):
     from starlette.middleware.base import BaseHTTPMiddleware

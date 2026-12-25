@@ -1,4 +1,5 @@
 import sqlite3
+import base64
 from datetime import datetime
 from dataclasses import dataclass
 from typing import Optional, List, Tuple, Dict, Any
@@ -9,6 +10,7 @@ import audio
 
 MESSAGES_DB_PATH = os.environ.get("WHATSAPP_DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "whatsapp-bridge", "store", "messages.db"))
 WHATSAPP_API_BASE_URL = os.environ.get("WHATSAPP_BRIDGE_URL", "http://localhost:8080/api")
+INLINE_MAX_BYTES = int(os.environ.get("WA_INLINE_MAX_BYTES", str(10 * 1024 * 1024)))
 
 @dataclass
 class Message:
@@ -747,3 +749,45 @@ def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
     if "path" in result and "file_path" not in result:
         result["file_path"] = result.pop("path")
     return result
+
+def read_media(message_id: str, chat_jid: str,
+               max_bytes: Optional[int] = None) -> Dict[str, Any]:
+    """Download (if needed) and return media bytes inline as base64.
+
+    Response:
+      success: bool
+      content_base64?: str   (present when success and not truncated)
+      truncated?: bool       (True when file exceeds max_bytes)
+      size?: int             (bytes on disk)
+      sha256?: str
+      mime?: str
+      filename?: str
+      file_path?: str        (echoed from download_media)
+      message?: str          (error / status)
+      error_code?: str       (propagated from download_media on failure,
+                              or "too_large_for_inline" when truncated,
+                              or "fs_read" on local read error)
+    """
+    cap = max_bytes if max_bytes is not None else INLINE_MAX_BYTES
+    dl = download_media(message_id, chat_jid)
+    if not dl.get("success"):
+        return dl
+    path = dl.get("file_path")
+    if not path:
+        return {**dl, "success": False, "message": "no file_path in bridge response",
+                "error_code": "incomplete_metadata"}
+    size = dl.get("size")
+    if size is None:
+        try:
+            size = os.path.getsize(path)
+        except OSError as e:
+            return {**dl, "success": False, "message": f"stat failed: {e}", "error_code": "fs_read"}
+    if size > cap:
+        return {**dl, "truncated": True, "error_code": "too_large_for_inline",
+                "message": f"file is {size} bytes, cap is {cap}; use get_media_endpoint (future patch) for large files"}
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        return {**dl, "success": False, "message": f"read failed: {e}", "error_code": "fs_read"}
+    return {**dl, "content_base64": base64.b64encode(data).decode("ascii")}
